@@ -1,0 +1,138 @@
+# ════════════════════════════════════════════════════════════════════
+#  Aviato — single .gitignore for the whole repo
+#  (backend + frontend; there is deliberately no second one nested)
+# ════════════════════════════════════════════════════════════════════
+
+# ── SECRETS — never commit these ────────────────────────────────────
+# `.env` holds the Anthropic key and the Razorpay key/secret.
+# `.env.example` is the committed template and is force-included below.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+
+# ── PYTHON / BACKEND ───────────────────────────────────────────────
+venv/
+.venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+sdist/
+wheels/
+*.egg-info/
+*.egg
+.installed.cfg
+
+# Test / lint / type caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.dmypy.json
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.cover
+
+# ── DATABASE ───────────────────────────────────────────────────────
+# Match by extension, not by one hardcoded filename — a renamed database
+# must never silently become a committed file.
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# ── NODE / FRONTEND ────────────────────────────────────────────────
+node_modules/
+.pnp
+.pnp.js
+jspm_packages/
+
+# Build output
+dist/
+dist-ssr/
+build/
+out/
+.vite/
+.cache/
+
+# Vite / bundler local state
+*.local
+.eslintcache
+.oxlintcache
+
+# Package-manager noise (package-lock.json IS committed — it pins the
+# dependency tree and belongs in a submission)
+yarn.lock
+pnpm-lock.yaml
+.yarn/
+.pnpm-store/
+
+# Deploy platform caches
+.vercel
+.netlify
+
+# ── LOGS ───────────────────────────────────────────────────────────
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ── EDITORS ────────────────────────────────────────────────────────
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.project
+.settings/
+
+# Agent / tooling scratch
+.claude/settings.local.json
+
+# ── OS ─────────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ── LOCAL SCRATCH ──────────────────────────────────────────────────
+# Working notes and reference images that are not part of the project.
+recreate.md
+image.png
+scratch/
+tmp/
+*.tmp
+*.bak
+*.orig

@@ -1,0 +1,16 @@
+# Aviato — backend runtime.
+#
+# Ranges rather than hard pins: verified on Python 3.11 through 3.14. Hard
+# pins are what break a fresh clone on a newer interpreter — the previously
+# pinned pydantic==2.9.2 has no wheel for CPython 3.14 and fails trying to
+# compile pydantic-core from source.
+
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic>=2.9,<3.0
+python-dotenv>=1.0,<2.0
+aiosqlite>=0.20,<1.0
+httpx>=0.27,<1.0
+
+# The agent's reasoning layer.
+anthropic>=1.0,<2.0
