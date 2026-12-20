@@ -87,6 +87,25 @@ SCHEMA = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS messages (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id      TEXT,
+        payment_id    TEXT NOT NULL,
+        channel       TEXT NOT NULL,
+        to_address    TEXT,
+        contact_key   TEXT,
+        language      TEXT,
+        subject       TEXT,
+        body          TEXT,
+        link_url      TEXT,
+        status        TEXT NOT NULL,
+        error         TEXT,
+        written_by    TEXT,
+        note          TEXT,
+        created_at    TEXT NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS batches (
         batch_id       TEXT PRIMARY KEY,
         execution_mode TEXT,
@@ -112,6 +131,10 @@ INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_sched_due      ON scheduled_retries(status, scheduled_for)",
     "CREATE INDEX IF NOT EXISTS ix_sched_payment  ON scheduled_retries(payment_id, status)",
     "CREATE INDEX IF NOT EXISTS ix_batches_time   ON batches(started_at DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_rr_cohort      ON recovery_results(cohort)",
+    "CREATE INDEX IF NOT EXISTS ix_rr_orig_order  ON recovery_results(original_order_id)",
+    "CREATE INDEX IF NOT EXISTS ix_msg_contact    ON messages(contact_key, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_msg_batch      ON messages(batch_id, id)",
 )
 
 #: Columns added after the first release. Applied idempotently so an existing
@@ -127,6 +150,13 @@ _ADDED_COLUMNS = (
     ("recovery_results", "resolved", "INTEGER NOT NULL DEFAULT 0"),
     ("recovery_results", "resolution_note", "TEXT"),
     ("recovery_results", "resolved_at", "TEXT"),
+    ("recovery_results", "cohort", "TEXT"),
+    ("recovery_results", "original_order_id", "TEXT"),
+    ("recovery_results", "fix_category", "TEXT"),
+    ("recovery_results", "diagnosed_by", "TEXT"),
+    ("recovery_results", "decided_by", "TEXT"),
+    ("recovery_results", "error_reason", "TEXT"),
+    ("recovery_results", "bank", "TEXT"),
     ("audit_log", "batch_id", "TEXT"),
     ("scheduled_retries", "attempt", "INTEGER NOT NULL DEFAULT 1"),
     ("scheduled_retries", "last_error", "TEXT"),

@@ -65,6 +65,7 @@ _PLACEHOLDERS = (
     "rzp_test_...",
     "...",
     "changeme",
+    "sk-ant-your-key-here",  # the .env.example placeholder
 )
 
 

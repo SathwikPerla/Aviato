@@ -43,7 +43,11 @@ from batch_runner import run_batch, run_batch_streaming
 from claude_client import close_client, is_configured as claude_configured, usage_snapshot
 from database import close_db, fetch_all, fetch_one, healthy, init_db, write
 from executor import RazorpayError, close_http_client
+from holdout import holdout_percent, lift_report
+from insights import build_facts, template_note, write_note
+from messaging import email_configured, email_settings
 from models import CustomBatchRequest, ResolveEscalationRequest
+from outreach_rules import quiet_hours
 from razorpay_ingest import fetch_recoverable_payments
 from reconcile import confirm, extract_capture, settle_simulated
 from retry_scheduler import process_due_retries, scheduler_loop
@@ -163,7 +167,20 @@ async def health():
 @app.get("/config")
 async def get_config():
     """Everything the dashboard needs to describe the agent's limits."""
-    return {**config.public_config(), "token_usage": usage_snapshot()}
+    window = quiet_hours()
+    settings = email_settings()
+    return {
+        **config.public_config(),
+        "token_usage": usage_snapshot(),
+        "holdout_percent": holdout_percent(),
+        "claude_configured": claude_configured(),
+        "quiet_hours_ist": f"{window[0]:02d}:00-{window[1]:02d}:00" if window else None,
+        "email": {
+            "configured": email_configured(),
+            "max_per_batch": settings["max_per_batch"],
+            "ai_written": settings["ai_copy"] and claude_configured(),
+        },
+    }
 
 
 # ──────────────────────────── Batches ──────────────────────────────
@@ -257,10 +274,11 @@ async def batch_history(limit: int = Query(50, ge=1, le=200)):
         """SELECT r.batch_id                                    AS batch_id,
                   COUNT(*)                                      AS total,
                   SUM(r.recovered)                              AS initiated,
-                  SUM(r.confirmed)                              AS confirmed,
+                  SUM(CASE WHEN r.recovered = 1 THEN r.confirmed ELSE 0 END)        AS confirmed,
                   SUM(r.amount)                                 AS total_amount_initiated,
-                  SUM(r.confirmed_amount)                       AS confirmed_amount,
+                  SUM(CASE WHEN r.recovered = 1 THEN r.confirmed_amount ELSE 0 END) AS confirmed_amount,
                   SUM(CASE WHEN r.strategy = 'blocked' THEN 1 ELSE 0 END) AS skipped,
+                  SUM(CASE WHEN r.cohort = 'holdout' THEN 1 ELSE 0 END)   AS held_out,
                   MIN(r.timestamp)                              AS first_seen,
                   b.started_at                                  AS started_at,
                   b.finished_at                                 AS finished_at,
@@ -279,7 +297,9 @@ async def batch_history(limit: int = Query(50, ge=1, le=200)):
         total = row["total"] or 0
         skipped = row["skipped"] or 0
         initiated = row["initiated"] or 0
-        eligible = total - skipped
+        held_out = row["held_out"] or 0
+        # Held-out customers who paid on their own are not Aviato's money.
+        eligible = total - skipped - held_out
         history.append(
             {
                 "batch_id": row["batch_id"],
@@ -287,6 +307,7 @@ async def batch_history(limit: int = Query(50, ge=1, le=200)):
                 "initiated": initiated,
                 "confirmed": row["confirmed"] or 0,
                 "skipped": skipped,
+                "held_out": held_out,
                 "eligible": eligible,
                 "failed": max(0, eligible - initiated),
                 "total_amount_initiated": row["total_amount_initiated"] or 0,
@@ -314,15 +335,20 @@ async def batch_detail(batch_id: str):
 
     total = len(results)
     skipped = sum(1 for r in results if r["strategy"] == "blocked")
-    eligible = total - skipped
-    initiated = sum(r["recovered"] or 0 for r in results)
-    confirmed = sum(r["confirmed"] or 0 for r in results)
-    amount_initiated = sum(r["amount"] or 0 for r in results)
-    amount_confirmed = sum(r["confirmed_amount"] or 0 for r in results)
+    # Held-out rows are the control group: never Aviato's recovered money.
+    treated = [r for r in results if r.get("cohort") != "holdout"]
+    held_out = total - len(treated)
+    eligible = total - skipped - held_out
+    initiated = sum(r["recovered"] or 0 for r in treated)
+    # Confirmed money is Aviato's only where it actually sent something; a
+    # failed or never-sent action can still see the customer pay on their own.
+    confirmed = sum(r["confirmed"] or 0 for r in treated if r["recovered"])
+    amount_initiated = sum(r["amount"] or 0 for r in treated)
+    amount_confirmed = sum(r["confirmed_amount"] or 0 for r in treated if r["recovered"])
 
     by_class: dict = {}
     by_strategy: dict = {}
-    for row in results:
+    for row in treated:
         for bucket, key in (
             (by_class, row["failure_class"] or "unknown"),
             (by_strategy, row["strategy"] or "unknown"),
@@ -330,7 +356,7 @@ async def batch_detail(batch_id: str):
             stats = bucket.setdefault(key, {"total": 0, "initiated": 0, "confirmed": 0})
             stats["total"] += 1
             stats["initiated"] += row["recovered"] or 0
-            stats["confirmed"] += row["confirmed"] or 0
+            stats["confirmed"] += (row["confirmed"] or 0) if row["recovered"] else 0
 
     return {
         "batch_id": batch_id,
@@ -344,6 +370,7 @@ async def batch_detail(batch_id: str):
         "confirmed": confirmed,
         "failed": max(0, eligible - initiated),
         "skipped": skipped,
+        "held_out": held_out,
         "total_amount_initiated": amount_initiated,
         "confirmed_amount": amount_confirmed,
         "recovery_rate": round(initiated / eligible * 100, 1) if eligible else 0.0,
@@ -366,24 +393,35 @@ async def analytics_overview():
     without ever attempting an automated recovery it was allowed to attempt.
     A high number means the agent is dumping work on people unnecessarily.
     """
+    # Held-out (control group) rows never count as Aviato's recovered money;
+    # they are reported separately at /analytics/lift.
     totals = await fetch_one(
         """SELECT COUNT(*)                                              AS payments,
                   COUNT(DISTINCT batch_id)                              AS batches,
                   SUM(recovered)                                        AS initiated,
-                  SUM(confirmed)                                        AS confirmed,
+                  SUM(CASE WHEN recovered = 1 THEN confirmed ELSE 0 END) AS confirmed,
                   SUM(amount)                                           AS amount_initiated,
-                  SUM(confirmed_amount)                                 AS amount_confirmed,
+                  SUM(CASE WHEN recovered = 1 THEN confirmed_amount ELSE 0 END)
+                                                                        AS amount_confirmed,
+                  SUM(CASE WHEN cohort = 'holdout' THEN 1 ELSE 0 END)   AS held_out,
                   SUM(CASE WHEN strategy = 'blocked' THEN 1 ELSE 0 END) AS blocked_by_rule,
                   SUM(CASE WHEN strategy = 'escalate_to_merchant' THEN 1 ELSE 0 END) AS escalated,
                   SUM(CASE WHEN strategy = 'write_off' THEN 1 ELSE 0 END)            AS written_off,
+                  -- "False" = handed to a person with no attempt although an
+                  -- automatic recovery was possible. Merchant-setup errors,
+                  -- still-pending payments and broken mandates are supposed to
+                  -- go to a person, so they are not false escalations.
                   SUM(CASE WHEN strategy = 'escalate_to_merchant' AND retry_count = 0
+                            AND COALESCE(fix_category, 'unclear') NOT IN
+                                ('merchant_setup', 'still_pending', 'mandate_issue', 'already_paid')
                            THEN 1 ELSE 0 END)                           AS escalated_untried
              FROM recovery_results"""
     ) or {}
 
     payments = totals.get("payments") or 0
     blocked = totals.get("blocked_by_rule") or 0
-    eligible = payments - blocked
+    held_out = totals.get("held_out") or 0
+    eligible = payments - blocked - held_out
     initiated = totals.get("initiated") or 0
     confirmed = totals.get("confirmed") or 0
     escalated = totals.get("escalated") or 0
@@ -398,6 +436,7 @@ async def analytics_overview():
         "initiated": initiated,
         "confirmed": confirmed,
         "skipped": blocked,
+        "held_out": held_out,
         "blocked_by_rule": blocked,
         "escalated": escalated,
         "written_off": totals.get("written_off") or 0,
@@ -409,6 +448,94 @@ async def analytics_overview():
         "false_escalation_rate": pct(escalated_untried, escalated),
         "execution_mode": config.EXECUTION_MODE,
     }
+
+
+@app.get("/analytics/lift")
+async def analytics_lift():
+    """Did contacting customers actually help? Treated vs held-out groups.
+
+    One row per payment, so a payment replayed in two batches is counted
+    once, and counted as paid if any of its rows was confirmed. The cohort
+    is a hash of the payment id, so it is the same on every row.
+    """
+    rows = await fetch_all(
+        """SELECT MAX(cohort)          AS cohort,
+                  MAX(confirmed)       AS confirmed,
+                  MAX(original_amount) AS original_amount,
+                  MAX(simulated)       AS simulated
+             FROM recovery_results
+            WHERE cohort IS NOT NULL
+            GROUP BY payment_id"""
+    )
+    report = lift_report(rows)
+    report["limitations"] = (
+        "A payment counts as paid only when Razorpay confirms it on the "
+        "original order or on Aviato's link. A customer who pays through a "
+        "brand-new order is not seen, in either group. The interval is a "
+        "95% Newcombe interval for a single look; checking the dashboard "
+        "again and again inflates the chance of a false 'helped'."
+    )
+    report["simulated"] = any(r["simulated"] for r in rows)
+    if report["simulated"]:
+        report["assumption_note"] = (
+            "Simulation: whether customers pay is modelled with assumed rates "
+            "(holdout.SELF_PAY_PRIORS and executor.CONVERSION_PRIORS), not "
+            "measured. Run in live mode for a real measurement."
+        )
+    return report
+
+
+@app.get("/analytics/diagnosis")
+async def analytics_diagnosis():
+    """How payments were diagnosed (rules / ai / fallback) and the fix mix."""
+    by = await fetch_all(
+        """SELECT COALESCE(diagnosed_by, 'rules') AS diagnosed_by, COUNT(*) AS n
+             FROM recovery_results
+            WHERE strategy != 'blocked'
+            GROUP BY diagnosed_by"""
+    )
+    fixes = await fetch_all(
+        """SELECT COALESCE(fix_category, 'unclear') AS fix_category, COUNT(*) AS n,
+                  SUM(original_amount) AS amount
+             FROM recovery_results
+            WHERE strategy != 'blocked'
+            GROUP BY fix_category
+            ORDER BY n DESC"""
+    )
+    total = sum(r["n"] for r in by)
+    ai = sum(r["n"] for r in by if r["diagnosed_by"] == "ai")
+    return {
+        "total": total,
+        "by": {r["diagnosed_by"]: r["n"] for r in by},
+        "ai_share": round(ai / total * 100, 1) if total else 0.0,
+        "fix_categories": fixes,
+    }
+
+
+@app.get("/outbox")
+async def outbox(limit: int = Query(50, ge=1, le=500), batch_id: Optional[str] = None):
+    """Every customer message Aviato sent or would have sent (dry run)."""
+    if batch_id:
+        return await fetch_all(
+            "SELECT * FROM messages WHERE batch_id = ? ORDER BY id DESC LIMIT ?",
+            (batch_id, limit),
+        )
+    return await fetch_all("SELECT * FROM messages ORDER BY id DESC LIMIT ?", (limit,))
+
+
+@app.get("/insights/report")
+async def insights_report(days: int = Query(7, ge=1, le=90)):
+    """The merchant's failure report: facts plus the built-in summary."""
+    facts = await build_facts(days)
+    return {"facts": facts, "note": template_note(facts)}
+
+
+@app.post("/insights/note")
+async def insights_note(days: int = Query(7, ge=1, le=90)):
+    """Ask Claude to write the note (one model call). POST so a page load
+    never spends tokens by accident."""
+    facts = await build_facts(days)
+    return {"facts": facts, "note": await write_note(facts)}
 
 
 def _rate_rows(rows: list[dict], key: str) -> list[dict]:
@@ -436,10 +563,11 @@ async def analytics_by_class():
         """SELECT failure_class,
                   COUNT(*)              AS total,
                   SUM(recovered)        AS initiated,
-                  SUM(confirmed)        AS confirmed,
+                  SUM(CASE WHEN recovered = 1 THEN confirmed ELSE 0 END)        AS confirmed,
                   SUM(amount)           AS total_amount,
-                  SUM(confirmed_amount) AS confirmed_amount
+                  SUM(CASE WHEN recovered = 1 THEN confirmed_amount ELSE 0 END) AS confirmed_amount
              FROM recovery_results
+            WHERE COALESCE(cohort, '') != 'holdout'
             GROUP BY failure_class
             ORDER BY total DESC"""
     )
@@ -452,11 +580,11 @@ async def analytics_by_strategy():
         """SELECT strategy,
                   COUNT(*)              AS total,
                   SUM(recovered)        AS initiated,
-                  SUM(confirmed)        AS confirmed,
+                  SUM(CASE WHEN recovered = 1 THEN confirmed ELSE 0 END)        AS confirmed,
                   SUM(amount)           AS total_amount,
-                  SUM(confirmed_amount) AS confirmed_amount
+                  SUM(CASE WHEN recovered = 1 THEN confirmed_amount ELSE 0 END) AS confirmed_amount
              FROM recovery_results
-            WHERE strategy != 'blocked'
+            WHERE strategy NOT IN ('blocked', 'holdout')
             GROUP BY strategy
             ORDER BY total DESC"""
     )

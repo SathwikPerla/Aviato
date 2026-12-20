@@ -66,6 +66,16 @@ def check_stopping_rules(
 
     rules = STOPPING_RULES
 
+    # ── Rule 0: already paid ───────────────────────────────────────
+    # Razorpay's own reason says the order has been paid. Chasing it would
+    # ask the customer to pay twice.
+    if (payment.error_reason or "") == "order_already_paid":
+        return GateResult(
+            proceed=False,
+            rule=StoppingRule.ALREADY_PAID,
+            reason="Razorpay reports this order is already paid; nothing to recover",
+        )
+
     # ── Rule 1: attempt ceiling ────────────────────────────────────
     if payment.retry_count >= rules.max_retries:
         return GateResult(

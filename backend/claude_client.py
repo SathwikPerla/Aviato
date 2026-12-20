@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 from config import (
     ANTHROPIC_API_KEY,
+    ANTHROPIC_CONFIGURED,
     ANTHROPIC_MODEL,
     LLM_CONCURRENCY,
     LLM_MAX_ATTEMPTS,
@@ -51,7 +52,9 @@ class ModelUnavailable(RuntimeError):
 
 
 def is_configured() -> bool:
-    return bool(ANTHROPIC_API_KEY)
+    # Not just "non-empty": the .env.example placeholder must not switch the
+    # AI paths on and make every unclear payment fail a model call.
+    return ANTHROPIC_CONFIGURED
 
 
 def get_client() -> anthropic.AsyncAnthropic:
@@ -113,9 +116,13 @@ async def structured(
     async with _sem():
         for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
             try:
-                response = await client.messages.parse(
+                response = await client.beta.messages.parse(
                     model=ANTHROPIC_MODEL,
                     max_tokens=max_tokens,
+                    # If the model declines, the API re-runs the request on
+                    # Anthropic's recommended fallback model in the same call.
+                    betas=["server-side-fallback-2026-07-01"],
+                    fallbacks="default",
                     system=[
                         {
                             "type": "text",

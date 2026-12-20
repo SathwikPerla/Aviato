@@ -1,7 +1,8 @@
 """Deferred retries — the other half of the cooldown rule.
 
-A payment blocked by the 30-minute cooldown is not dropped; it is queued and
-re-run once the window expires. That is what makes the cooldown a *stopping
+A payment deferred by a timing rule (cooldown, quiet hours, NPCI AutoPay
+hours, the 24h contact cap) is not dropped; it is queued and re-run once the
+window ends, and queued again if the re-run is deferred once more. That is what makes the cooldown a *stopping
 rule* rather than a silent discard: the agent still recovers the money, just
 not before it is allowed to.
 
@@ -38,15 +39,23 @@ BATCH_LIMIT = 10
 
 
 async def schedule_cooldown_retry(
-    payment: PaymentRecord, batch_id: str, remaining_minutes: int
+    payment: PaymentRecord,
+    batch_id: str,
+    remaining_minutes: int,
+    reason: str = "cooldown window had not elapsed",
 ) -> bool:
     """Queue a payment to be retried once its cooldown expires.
 
     Returns True if a new row was queued, False if one was already pending.
+
+    Only a *pending* row counts as a duplicate. A `processing` row is the
+    re-run happening right now; if that re-run is deferred again (NPCI hours
+    ending inside quiet hours, say) it must queue a fresh row, or the payment
+    is dropped when the processing row is marked completed.
     """
     existing = await fetch_one(
         """SELECT id FROM scheduled_retries
-            WHERE payment_id = ? AND status IN ('pending', 'processing')
+            WHERE payment_id = ? AND status = 'pending'
             LIMIT 1""",
         (payment.id,),
     )
@@ -82,7 +91,7 @@ async def schedule_cooldown_retry(
         details={
             "scheduled_for": scheduled_for,
             "wait_minutes": remaining_minutes + 1,
-            "reason": "cooldown window had not elapsed",
+            "reason": reason,
         },
     )
     return True
@@ -123,17 +132,21 @@ async def process_due_retries() -> int:
             continue
 
         try:
+            # Re-run the payment exactly as it was deferred. A deferral is not
+            # an attempt, so retry_count / last_retry_at are NOT bumped here:
+            # stamping last_retry_at=now made the cooldown rule block every
+            # re-run on the spot, and the row was then marked completed, so a
+            # deferred payment was silently dropped. Real attempts are counted
+            # from Aviato's own initiated rows (razorpay_ingest).
             payment = PaymentRecord(**json.loads(row["payment_data"]))
+            # The snapshot may be stale: the payment could have been acted on
+            # in another batch since. Refresh its attempt history from
+            # Aviato's own rows so the cooldown and attempt cap see the truth.
+            from razorpay_ingest import with_retry_history
 
-            # The retry *is* the next attempt — reflect that in the record so
-            # the stopping rules see accurate history and the cooldown clock
-            # starts from now rather than from the original failure.
-            payment = payment.model_copy(
-                update={
-                    "retry_count": payment.retry_count + 1,
-                    "last_retry_at": utc_now(),
-                }
-            )
+            fresh = await with_retry_history([payment])
+            if fresh:
+                payment = fresh[0]
 
             result_batch_id = None
             async for event in run_batch_streaming([payment], source="scheduled_retry"):

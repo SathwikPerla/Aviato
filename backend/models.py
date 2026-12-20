@@ -27,7 +27,26 @@ class FailureClass(str, Enum):
     CHECKOUT_ABANDON = "checkout_abandon"
     SUBSCRIPTION_LAPSE = "subscription_lapse"
     MANDATE_FAILURE = "mandate_failure"
+    #: Netbanking payment the bank refused (not a timeout): limits, account.
+    BANK_DECLINE = "bank_decline"
+    #: The merchant's own Razorpay setup blocked the payment. The customer
+    #: cannot fix this, so the only action is a hand-off to the merchant.
+    MERCHANT_CONFIG = "merchant_config"
     UNKNOWN = "unknown"
+
+
+class FixCategory(str, Enum):
+    """Who has to do what before the money can arrive (see reason_table)."""
+
+    TEMPORARY = "temporary_glitch"
+    MISTAKE = "customer_mistake"
+    OTHER_METHOD = "needs_other_method"
+    MERCHANT = "merchant_setup"
+    MANDATE = "mandate_issue"
+    ALREADY_PAID = "already_paid"
+    PENDING = "still_pending"
+    DROPPED = "customer_dropped"
+    UNCLEAR = "unclear"
 
 
 class RecoveryStrategy(str, Enum):
@@ -51,6 +70,17 @@ class StoppingRule(str, Enum):
     MIN_AMOUNT = "min_amount"
     RECOVERY_WINDOW = "recovery_window"
     INVALID_RECORD = "invalid_record"
+    #: Razorpay says the order is already paid, or a live lookup found a
+    #: captured payment on it. Messaging the customer would ask them to pay
+    #: twice.
+    ALREADY_PAID = "already_paid"
+    #: NPCI UPI AutoPay rule: no mandate debits 10:00-13:00 or
+    #: 17:00-21:30 IST.
+    NPCI_PEAK_HOURS = "npci_peak_hours"
+    #: No customer messages at night (21:00-09:00 IST).
+    QUIET_HOURS = "quiet_hours"
+    #: Already contacted this customer in the last 24 hours.
+    CONTACT_CAP = "contact_cap"
 
 
 #: Strategies that represent a hand-off rather than a collection attempt.
@@ -64,16 +94,31 @@ ALLOWED_STRATEGIES: Dict[FailureClass, List[RecoveryStrategy]] = {
     FailureClass.BANK_TIMEOUT: [
         RecoveryStrategy.RETRY_SAME,
         RecoveryStrategy.SEND_PAYMENT_LINK,
+        RecoveryStrategy.RETRY_ALTERNATE,
+        RecoveryStrategy.ESCALATE,
     ],
     FailureClass.UPI_FAILURE: [
         RecoveryStrategy.RETRY_SAME,
         RecoveryStrategy.RETRY_ALTERNATE,
+        RecoveryStrategy.SEND_PAYMENT_LINK,
+        RecoveryStrategy.ESCALATE,
     ],
     FailureClass.CARD_DECLINE: [
         RecoveryStrategy.SEND_PAYMENT_LINK,
         RecoveryStrategy.RETRY_ALTERNATE,
+        RecoveryStrategy.RETRY_SAME,
+        RecoveryStrategy.ESCALATE,
     ],
-    FailureClass.CHECKOUT_ABANDON: [RecoveryStrategy.SEND_RECOVERY_LINK],
+    FailureClass.BANK_DECLINE: [
+        RecoveryStrategy.SEND_PAYMENT_LINK,
+        RecoveryStrategy.RETRY_ALTERNATE,
+        RecoveryStrategy.ESCALATE,
+    ],
+    FailureClass.MERCHANT_CONFIG: [RecoveryStrategy.ESCALATE],
+    FailureClass.CHECKOUT_ABANDON: [
+        RecoveryStrategy.SEND_RECOVERY_LINK,
+        RecoveryStrategy.ESCALATE,
+    ],
     FailureClass.SUBSCRIPTION_LAPSE: [
         RecoveryStrategy.RETRY_MANDATE,
         RecoveryStrategy.ESCALATE,
@@ -101,6 +146,12 @@ class PaymentRecord(BaseModel):
     method: str = Field(min_length=1, max_length=32)
     error_code: Optional[str] = Field(default=None, max_length=64)
     error_description: Optional[str] = Field(default=None, max_length=512)
+    #: Razorpay's structured error fields. `reason` is what Razorpay tells
+    #: integrators to branch on; `source` says who has to act and `step` where
+    #: in the flow it failed. All optional so older exports still load.
+    error_reason: Optional[str] = Field(default=None, max_length=64)
+    error_source: Optional[str] = Field(default=None, max_length=32)
+    error_step: Optional[str] = Field(default=None, max_length=64)
     status: str = Field(min_length=1, max_length=32)
     created_at: str = Field(min_length=1, max_length=64, description="ISO-8601")
     retry_count: int = Field(default=0, ge=0, le=99)
@@ -111,6 +162,12 @@ class PaymentRecord(BaseModel):
     # executor only enables them when one of these is present.
     customer_email: Optional[str] = Field(default=None, max_length=254)
     customer_contact: Optional[str] = Field(default=None, max_length=20)
+    customer_name: Optional[str] = Field(default=None, max_length=80)
+    #: Language for the customer message: en, hi (Hindi) or te (Telugu).
+    customer_language: Optional[str] = Field(default=None, max_length=8)
+    #: Issuing / netbanking bank, when Razorpay reports one. Used only for
+    #: the merchant's failure-pattern report.
+    bank: Optional[str] = Field(default=None, max_length=32)
 
     @field_validator("currency")
     @classmethod
@@ -121,6 +178,14 @@ class PaymentRecord(BaseModel):
     @classmethod
     def _lower_token(cls, v: str) -> str:
         return v.strip().lower()
+
+    @field_validator("error_reason", "error_source", "error_step", "customer_language")
+    @classmethod
+    def _lower_optional(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        return v or None
 
     @property
     def amount_inr(self) -> float:
@@ -147,11 +212,15 @@ class ResolveEscalationRequest(BaseModel):
 
 
 class ClaudeClassification(BaseModel):
-    """Schema Claude must fill for step 1 (diagnose)."""
+    """Schema Claude must fill for step 1 (diagnose).
+
+    Only used for payments the rule table cannot diagnose.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     failure_class: FailureClass
+    fix_category: FixCategory
     confidence: float = Field(ge=0.0, le=1.0)
     reasoning: str = Field(min_length=1, max_length=600)
 
@@ -187,6 +256,10 @@ class ClassificationResult(BaseModel):
     failure_class: FailureClass
     confidence: float = Field(ge=0.0, le=1.0)
     reasoning: str
+    fix_category: FixCategory = FixCategory.UNCLEAR
+    #: "rules" (Razorpay reason table), "ai" (Claude, for unclear cases) or
+    #: "fallback" (Claude was needed but unreachable).
+    diagnosed_by: str = "rules"
     #: True when the model was unreachable and the deterministic rule-based
     #: fallback classified this payment instead.
     fallback: bool = False
@@ -203,6 +276,9 @@ class RecoveryDecision(BaseModel):
     #: overridden — visible in the audit trail.
     coerced_from: Optional[str] = None
     fallback: bool = False
+    #: "policy" (deterministic), "ai" (Claude, unclear cases only) or
+    #: "fallback".
+    decided_by: str = "policy"
 
 
 class RecoveryOutcome(BaseModel):
@@ -242,6 +318,10 @@ class BatchSummary(BaseModel):
     confirmed: int
     failed: int
     skipped: int
+    #: Passed the gate but deliberately not contacted (control group).
+    held_out: int = 0
+    #: How each payment was diagnosed: rules / ai / fallback.
+    diagnosed_by: Dict[str, int] = Field(default_factory=dict)
     total_amount_initiated: int
     recovery_rate: float
     by_failure_class: Dict[str, ClassStats] = Field(default_factory=dict)

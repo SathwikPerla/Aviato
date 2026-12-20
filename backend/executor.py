@@ -2,8 +2,15 @@
 
 Two execution modes, one interface:
 
-* **live** — creates real objects through the Razorpay API (orders for
-  retries, payment links for customer-driven recovery). Requires
+* **live**: creates a real Razorpay **payment link** for every action that
+  needs the customer (retry on the same method, another method, a mandate
+  fallback, a checkout recovery). For a one-time card or UPI payment the
+  merchant cannot re-charge the customer alone; the customer has to approve
+  it, so the link plus Aviato's own email (see `messaging`) is the retry.
+  Mandates are different: Razorpay can re-debit a saved token
+  (`POST /payments/create/recurring`) or retry through Subscriptions. Aviato
+  does not do that yet, so for mandates the link is a fallback, not the
+  native retry. Requires
   `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET`.
 * **simulation** — models the same actions deterministically in-process.
   Nothing leaves the machine.
@@ -178,6 +185,63 @@ def _notes(payment: PaymentRecord, strategy: RecoveryStrategy) -> dict:
     }
 
 
+#: Every action that needs the customer becomes a payment link plus a
+#: message. The label says what the message asks the customer to do.
+_LINK_LABEL: dict[RecoveryStrategy, str] = {
+    RecoveryStrategy.RETRY_SAME: "Retry link (same method)",
+    RecoveryStrategy.RETRY_ALTERNATE: "Retry link (another method)",
+    RecoveryStrategy.SEND_PAYMENT_LINK: "Payment link",
+    RecoveryStrategy.SEND_RECOVERY_LINK: "Checkout recovery link",
+    RecoveryStrategy.RETRY_MANDATE: "Mandate fallback link",
+}
+
+
+async def order_already_paid(order_id: str) -> Optional[bool]:
+    """Live check: does the original order already have a captured payment?
+
+    True / False when Razorpay answered, None when it could not tell (the id
+    is synthetic, unknown to this account, or the call failed). None means
+    "proceed", because a wrong None only risks one extra message, while
+    guessing True would silently drop money.
+    """
+    if IS_SIMULATION or not order_id or not order_id.startswith("order_"):
+        return None
+    if order_id.startswith("order_unlinked_"):
+        return None
+    client = await get_http_client()
+    try:
+        response = await client.get(f"/orders/{order_id}/payments")
+    except httpx.HTTPError:
+        return None
+    if response.status_code != 200:
+        return None
+    try:
+        items = response.json().get("items") or []
+    except ValueError:
+        return None
+    return any(item.get("status") == "captured" for item in items)
+
+
+async def cancel_payment_link(link_id: Optional[str]) -> str:
+    """Cancel an Aviato payment link that is no longer needed.
+
+    Used when the customer paid the original order after Aviato sent a link,
+    so the open link cannot take a second payment. Razorpay only cancels a
+    link still in the `created` state (`POST /payment_links/{id}/cancel`).
+    Returns "cancelled", "skipped" (simulation, or not a real link) or
+    "failed: <why>"; it never raises, because the money is already in.
+    """
+    if IS_SIMULATION or not link_id or not link_id.startswith("plink_"):
+        return "skipped"
+    if "_sim" in link_id:
+        return "skipped"
+    try:
+        await _post(f"/payment_links/{link_id}/cancel", {})
+    except RazorpayError as exc:
+        return f"failed: {exc}"
+    return "cancelled"
+
+
 # ───────────────────────── Simulated actions ───────────────────────
 
 
@@ -238,47 +302,23 @@ def _simulate(payment: PaymentRecord, strategy: RecoveryStrategy) -> RecoveryOut
             simulated=True,
         )
 
-    order_id = _simulated_id("order", payment, strategy)
+    link_id = _simulated_id("plink", payment, strategy)
     return RecoveryOutcome(
         payment_id=payment.id,
         strategy=strategy,
         success=True,
         amount=payment.amount,
         details=(
-            f"[simulated] Recovery order {order_id} created for "
-            f"₹{payment.amount_inr:,.0f} on {payment.method} — "
+            f"[simulated] {_LINK_LABEL.get(strategy, 'Recovery link')} {link_id} for "
+            f"₹{payment.amount_inr:,.0f} (was {payment.method}), "
             f"{probability:.0%} modelled conversion"
         ),
-        razorpay_entity_id=order_id,
+        razorpay_entity_id=link_id,
         simulated=True,
     )
 
 
 # ─────────────────────────── Live actions ──────────────────────────
-
-
-async def _create_order(
-    payment: PaymentRecord, strategy: RecoveryStrategy, prefix: str, label: str
-) -> RecoveryOutcome:
-    order = await _post(
-        "/orders",
-        {
-            "amount": payment.amount,
-            "currency": payment.currency,
-            "receipt": _receipt(prefix, payment),
-            "notes": _notes(payment, strategy),
-        },
-    )
-    order_id = order.get("id", "unknown")
-    return RecoveryOutcome(
-        payment_id=payment.id,
-        strategy=strategy,
-        success=True,
-        amount=payment.amount,
-        details=f"{label} {order_id} created — awaiting customer payment",
-        razorpay_entity_id=order_id,
-        simulated=False,
-    )
 
 
 async def _create_payment_link(
@@ -293,23 +333,11 @@ async def _create_payment_link(
         "expire_by": _expiry_timestamp(24),
     }
 
-    # Razorpay rejects reminders and notifications without a contactable
-    # customer, so both are opt-in on the presence of real contact details.
-    contact = {}
-    if payment.customer_email:
-        contact["email"] = payment.customer_email
-    if payment.customer_contact:
-        contact["contact"] = payment.customer_contact
-
-    if contact:
-        payload["customer"] = contact
-        payload["notify"] = {
-            "email": bool(payment.customer_email),
-            "sms": bool(payment.customer_contact),
-        }
-        payload["reminder_enable"] = True
-    else:
-        payload["reminder_enable"] = False
+    # Aviato sends its own message (see `messaging`), in the customer's
+    # language and inside quiet-hours and contact-cap rules. Razorpay's own
+    # notifications stay off so the customer is never messaged twice.
+    payload["notify"] = {"email": False, "sms": False}
+    payload["reminder_enable"] = False
 
     link = await _post("/payment_links", payload)
     link_id = link.get("id", "unknown")
@@ -321,9 +349,8 @@ async def _create_payment_link(
         success=True,
         amount=payment.amount,
         details=(
-            f"Payment link {link_id} issued"
-            + (f" — {short_url}" if short_url else "")
-            + (" (reminders on)" if contact else " (no contact on file, reminders off)")
+            f"{_LINK_LABEL.get(strategy, 'Payment link')} {link_id} created"
+            + (f": {short_url}" if short_url else "")
         ),
         razorpay_entity_id=link_id,
         razorpay_reference_id=payload["reference_id"],
@@ -374,21 +401,7 @@ async def execute_recovery(
                 ),
             )
 
-        if strategy is RecoveryStrategy.RETRY_SAME:
-            return await _create_order(payment, strategy, "rty", "Recovery order")
-
-        if strategy is RecoveryStrategy.RETRY_ALTERNATE:
-            return await _create_order(
-                payment, strategy, "alt", "Alternate-rail order"
-            )
-
-        if strategy is RecoveryStrategy.RETRY_MANDATE:
-            return await _create_order(payment, strategy, "mnd", "Mandate retry order")
-
-        if strategy in (
-            RecoveryStrategy.SEND_PAYMENT_LINK,
-            RecoveryStrategy.SEND_RECOVERY_LINK,
-        ):
+        if strategy in _LINK_LABEL:
             return await _create_payment_link(payment, strategy)
 
         return RecoveryOutcome(

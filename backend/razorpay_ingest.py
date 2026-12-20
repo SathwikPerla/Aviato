@@ -11,10 +11,14 @@ them.
 Razorpay's `GET /payments` has no server-side status filter, so this walks
 recent pages newest-first and keeps only `failed` / `created` (checkout
 opened, never completed) payments — the two states this agent can act on —
-client-side. Every returned record starts at `retry_count=0`: Razorpay has
-no notion of an Aviato retry, so a payment's history with *us* begins at the
-moment we first see it, however many times the bank itself already
-bounced it.
+client-side.
+
+Retry history comes from Aviato's own database (`with_retry_history`):
+Razorpay has no notion of an Aviato retry, so `retry_count` is how many
+recovery actions Aviato has already initiated for this payment and
+`last_retry_at` is when it last did. Without this, the attempt ceiling and
+the cooldown could never fire on real data, because every import would look
+like a first attempt.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from typing import List, Tuple
 import httpx
 
 from config import RAZORPAY_CONFIGURED
+from database import fetch_all
 from executor import RazorpayError, get_http_client
 from models import PaymentRecord
 
@@ -70,6 +75,10 @@ def _to_record(item: dict) -> PaymentRecord:
         method=item.get("method") or "unknown",
         error_code=item.get("error_code"),
         error_description=item.get("error_description"),
+        error_reason=item.get("error_reason"),
+        error_source=item.get("error_source"),
+        error_step=item.get("error_step"),
+        bank=item.get("bank"),
         status=item["status"],
         created_at=created_at,
         retry_count=0,
@@ -125,4 +134,44 @@ async def fetch_recoverable_payments(limit: int) -> Tuple[List[PaymentRecord], i
         if len(items) < _PAGE_SIZE:
             break  # reached the end of the merchant's payment history
 
-    return records, scanned
+    return await with_retry_history(records), scanned
+
+
+async def with_retry_history(records: List[PaymentRecord]) -> List[PaymentRecord]:
+    """Fill retry_count / last_retry_at from Aviato's own past actions.
+
+    Payments already in the control group are dropped from the result.
+    """
+    if not records:
+        return records
+    ids = [r.id for r in records]
+    placeholders = ",".join("?" for _ in ids)
+    rows = await fetch_all(
+        f"""SELECT payment_id, COUNT(*) AS attempts, MAX(timestamp) AS last_at
+              FROM recovery_results
+             WHERE recovered = 1 AND payment_id IN ({placeholders})
+             GROUP BY payment_id""",
+        tuple(ids),
+    )
+    history = {row["payment_id"]: row for row in rows}
+    # A held-out payment stays in the control group: importing it again must
+    # not add a second holdout row (or, worse, contact the customer).
+    held = {
+        row["payment_id"]
+        for row in await fetch_all(
+            f"""SELECT DISTINCT payment_id FROM recovery_results
+                 WHERE cohort = 'holdout' AND payment_id IN ({placeholders})""",
+            tuple(ids),
+        )
+    }
+    out = []
+    for record in records:
+        if record.id in held:
+            continue
+        past = history.get(record.id)
+        if past:
+            record = record.model_copy(
+                update={"retry_count": past["attempts"], "last_retry_at": past["last_at"]}
+            )
+        out.append(record)
+    return out

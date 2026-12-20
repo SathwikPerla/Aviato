@@ -24,6 +24,12 @@ import pytest
 os.environ.setdefault("AVIATO_EXECUTION_MODE", "simulation")
 os.environ.setdefault("AVIATO_SCHEDULER_ENABLED", "false")
 os.environ.setdefault("AVIATO_DB_PATH", "/tmp/aviato-test.db")
+# Tests must not depend on the wall clock (quiet hours) or send real email.
+os.environ["AVIATO_QUIET_HOURS"] = "off"
+# Set (even to "") before config loads .env: load_dotenv never overrides.
+for _var in ("SMTP_USER", "SMTP_APP_PASSWORD", "TEST_CUSTOMER_EMAIL"):
+    os.environ[_var] = ""
+os.environ["AVIATO_AI_MESSAGES"] = "false"
 
 import config  # noqa: E402
 import database  # noqa: E402
@@ -405,6 +411,7 @@ def _razorpay_payment(
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("db")  # ingest reads Aviato's own retry history
 class TestRazorpayIngest:
     async def test_refuses_without_credentials(self, monkeypatch):
         monkeypatch.setattr(razorpay_ingest, "RAZORPAY_CONFIGURED", False)
@@ -694,8 +701,10 @@ async def test_full_batch_runs_end_to_end_without_the_model(db, monkeypatch):
     summary = await run_batch(batch, source="test")
 
     assert summary.total == 12
+    # Eligible = acted on (initiated / failed). Held-out payments are counted
+    # apart; with the skipped ones they make up the whole batch.
     assert summary.eligible == summary.initiated + summary.failed
-    assert summary.skipped + summary.eligible == summary.total
+    assert summary.skipped + summary.eligible + summary.held_out == summary.total
     assert 0.0 <= summary.recovery_rate <= 100.0
     assert summary.total_amount_initiated >= 0
 
@@ -727,7 +736,12 @@ async def test_full_batch_runs_end_to_end_without_the_model(db, monkeypatch):
         actions = [t["action"] for t in trail]
         assert actions, f"no audit trail for {row['payment_id']}"
         assert actions[0] == "gate_check"
-        if row["strategy"] != "blocked":
+        if row["strategy"] == "holdout":
+            # The control group is diagnosed but never acted on or messaged.
+            assert "execute_start" not in actions
+            assert "message" not in actions
+            assert row["cohort"] == "holdout" and row["recovered"] == 0
+        elif row["strategy"] != "blocked":
             # The decision is logged before the action it authorises.
             assert actions.index("execute_start") < actions.index("execute_done")
             assert actions.index("strategy_selected") < actions.index("execute_start")

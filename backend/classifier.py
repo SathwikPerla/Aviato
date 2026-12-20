@@ -1,94 +1,57 @@
-"""Step 2 of the loop — diagnose.
+"""Step 2 of the loop: diagnose.
 
-Claude reads the Razorpay error code, the rail and the description, and
-assigns one of seven failure classes with a confidence score and a one-line
-rationale that goes straight into the audit trail.
+Rules first, model second.
 
-The few-shot examples and the Razorpay domain guide live in the system block
-so they are prompt-cached across the batch (see `claude_client`). The user
-turn carries only the payment being classified.
+1. **Rules.** Razorpay returns a structured `error_reason` (e.g.
+   `insufficient_funds`, `incorrect_otp`, `bank_technical_error`) and tells
+   integrators to branch on it. `reason_table.py` maps every published reason
+   to a *fix category*: who has to do what before the money can arrive. When
+   the reason is known, or the record is unambiguous without one (an
+   abandoned checkout, a mandate rail, a `GATEWAY_ERROR`), the rules decide.
+   No model call, no cost, fully reproducible.
 
-If Claude is unreachable, `rule_based_fallback` classifies deterministically
-from the same rules the prompt describes. A batch therefore degrades to
-rule-based triage rather than failing outright — and the audit trail records
-`fallback: true` so nobody mistakes it for a model decision.
+2. **Claude**, only for what the rules cannot read: no reason at all and a
+   free-text description (typical of CSV exports from other systems), or a
+   reason Razorpay added after this table was written. Claude reads the
+   description and returns a failure class *and* fix category, validated
+   against a Pydantic schema.
+
+3. **Fallback.** If Claude is needed but unreachable, the original
+   code-and-rail rules give the class and the fix stays `unclear`, which the
+   strategy step handles conservatively. The audit trail records which of the
+   three paths diagnosed every payment (`diagnosed_by`).
 """
 
 from __future__ import annotations
 
+from typing import Optional
+
 from claude_client import ModelUnavailable, structured
-from models import ClassificationResult, ClaudeClassification, FailureClass, PaymentRecord
+from models import (
+    ClassificationResult,
+    ClaudeClassification,
+    FailureClass,
+    FixCategory,
+    PaymentRecord,
+)
+from reason_table import (
+    FIX_LABELS,
+    MANDATE_NEEDS_NEW_REGISTRATION,
+    MANDATE_RETRY_LATER,
+    fix_for_reason,
+)
 
-SYSTEM = """You are an expert payment failure analyst specialising in Indian digital payments on the Razorpay platform.
+_MANDATE_RAILS = {"emandate", "nach"}
+_SUBSCRIPTION_RAILS = {"subscription", "recurring"}
 
-RAZORPAY ERROR CODE GUIDE:
-- BAD_REQUEST_ERROR: Permanent failure from the bank or payment method side (declines, invalid VPA, rejected mandate)
-- GATEWAY_ERROR: Transient infrastructure failure — bank/UPI gateway did not respond in time
-- status=created with no error_code: Customer abandoned — they opened checkout but never paid
 
-INDIAN PAYMENT METHOD CONTEXT:
-- upi: Real-time payment via UPI apps (GPay, PhonePe, Paytm). Failures are often app-side timeouts or VPA issues.
-- card: Debit/credit card. BAD_REQUEST_ERROR = bank decline. GATEWAY_ERROR = bank server down.
-- netbanking: Net banking redirect. GATEWAY_ERROR = bank portal timeout (very common during peak hours).
-- emandate: UPI AutoPay mandate registration. Failure = bank rejected mandate setup.
-- nach: NACH direct debit for recurring payments. Failure = insufficient funds or bank rejection.
-- subscription / recurring: Razorpay-managed recurring payment. Lapsed = card/UPI authorisation expired.
-
-CLASSIFICATION RULES, in priority order:
-1. status=created AND error_code is empty  -> checkout_abandon
-2. method is emandate or nach              -> mandate_failure
-3. method is subscription or recurring     -> subscription_lapse
-4. method=upi AND any error                -> upi_failure
-5. method=card AND BAD_REQUEST_ERROR       -> card_decline
-6. GATEWAY_ERROR on netbanking or card     -> bank_timeout
-7. Nothing above applies                   -> unknown
-
-WORKED EXAMPLES:
-
-Input: method=upi, error_code=BAD_REQUEST_ERROR, error_description="Payment failed due to UPI timeout", status=failed
--> failure_class=upi_failure, confidence=0.95
-   "UPI BAD_REQUEST_ERROR with a timeout description confirms a UPI-side failure — the user's UPI app or NPCI routing did not complete the transaction."
-
-Input: method=card, error_code=BAD_REQUEST_ERROR, error_description="Card declined by issuing bank", status=failed
--> failure_class=card_decline, confidence=0.97
-   "Explicit issuing bank decline on a card payment — this is a permanent rejection, not a transient gateway issue."
-
-Input: method=upi, error_code=none, error_description=none, status=created
--> failure_class=checkout_abandon, confidence=0.98
-   "Payment was initialised (status=created) but never completed by the customer, with no error recorded — classic checkout drop-off."
-
-Input: method=nach, error_code=BAD_REQUEST_ERROR, error_description="NACH debit failed: insufficient funds", status=failed
--> failure_class=mandate_failure, confidence=0.96
-   "NACH debit rejection due to insufficient funds — the mandate exists but the debit execution failed on the bank side."
-
-Input: method=netbanking, error_code=GATEWAY_ERROR, error_description="Bank gateway timed out", status=failed
--> failure_class=bank_timeout, confidence=0.91
-   "GATEWAY_ERROR on netbanking confirms a bank portal timeout — a transient infrastructure issue, not a permanent decline."
-
-Input: method=subscription, error_code=BAD_REQUEST_ERROR, error_description="Subscription renewal failed — card authentication expired", status=failed
--> failure_class=subscription_lapse, confidence=0.94
-   "A managed subscription renewal failed because the stored card authorisation expired — the mandate needs re-authorising, not a simple retry."
-
-Calibrate `confidence` honestly: above 0.9 when an explicit rule matches the
-error code and rail, 0.6-0.8 when you are inferring from the description
-alone, below 0.5 when the signal is genuinely ambiguous. Keep `reasoning` to
-one sentence that names the specific signal you used."""
-
-_USER = """Classify this failed payment.
-
-- method: {method}
-- error_code: {error_code}
-- error_description: {error_description}
-- status: {status}
-- retry_count: {retry_count}
-- amount: ₹{amount_inr:,.2f}"""
+# ───────────────────────────── Rules ───────────────────────────────
 
 
 def rule_based_fallback(payment: PaymentRecord) -> FailureClass:
-    """Deterministic mirror of the prompt's rule list.
+    """The original code-and-rail rules: which kind of payment failed.
 
-    Used when the model is unreachable, and as the reference implementation
-    the prompt's rules are written against.
+    Used when neither the reason table nor Claude can diagnose a payment.
     """
     method = (payment.method or "").lower()
     code = (payment.error_code or "").upper()
@@ -96,9 +59,9 @@ def rule_based_fallback(payment: PaymentRecord) -> FailureClass:
 
     if status == "created" and not code:
         return FailureClass.CHECKOUT_ABANDON
-    if method in {"emandate", "nach"}:
+    if method in _MANDATE_RAILS:
         return FailureClass.MANDATE_FAILURE
-    if method in {"subscription", "recurring"}:
+    if method in _SUBSCRIPTION_RAILS:
         return FailureClass.SUBSCRIPTION_LAPSE
     if method == "upi" and code:
         return FailureClass.UPI_FAILURE
@@ -109,11 +72,181 @@ def rule_based_fallback(payment: PaymentRecord) -> FailureClass:
     return FailureClass.UNKNOWN
 
 
+def class_for(payment: PaymentRecord, fix: FixCategory) -> FailureClass:
+    """Failure class from the rail plus an already-known fix category."""
+    method = (payment.method or "").lower()
+
+    if fix is FixCategory.DROPPED:
+        return FailureClass.CHECKOUT_ABANDON
+    if method in _MANDATE_RAILS:
+        return FailureClass.MANDATE_FAILURE
+    if method in _SUBSCRIPTION_RAILS:
+        return FailureClass.SUBSCRIPTION_LAPSE
+    if fix is FixCategory.MERCHANT:
+        return FailureClass.MERCHANT_CONFIG
+    if method == "upi":
+        return FailureClass.UPI_FAILURE
+    if method == "card":
+        return (
+            FailureClass.BANK_TIMEOUT
+            if fix is FixCategory.TEMPORARY
+            else FailureClass.CARD_DECLINE
+        )
+    if method == "netbanking":
+        return (
+            FailureClass.BANK_TIMEOUT
+            if fix is FixCategory.TEMPORARY
+            else FailureClass.BANK_DECLINE
+        )
+    if fix is FixCategory.TEMPORARY:
+        return FailureClass.BANK_TIMEOUT
+    return FailureClass.UNKNOWN
+
+
+def diagnose_by_rules(payment: PaymentRecord) -> Optional[ClassificationResult]:
+    """Diagnose from Razorpay's structured fields, or None if they cannot.
+
+    Returning None is the only way a payment reaches the language model.
+    """
+    reason = payment.error_reason
+    code = (payment.error_code or "").upper()
+    status = (payment.status or "").lower()
+    method = (payment.method or "").lower()
+
+    fix: Optional[FixCategory] = None
+    confidence = 0.0
+    why = ""
+
+    known = fix_for_reason(reason)
+    on_mandate = method in _MANDATE_RAILS | _SUBSCRIPTION_RAILS
+    if known is not None and on_mandate and (
+        reason in MANDATE_NEEDS_NEW_REGISTRATION
+        or reason in MANDATE_RETRY_LATER
+        or known == FixCategory.TEMPORARY.value
+    ):
+        # On a mandate rail the rail decides first: a short-of-funds or
+        # temporary failure means "debit the same mandate again later",
+        # not "switch method"; a registration failure means a new mandate.
+        fix, confidence = FixCategory.MANDATE, 0.9
+        if reason in MANDATE_NEEDS_NEW_REGISTRATION:
+            why = (
+                f"Razorpay reason '{reason}' on the '{method}' rail: the mandate "
+                f"was never set up or is broken, so the customer must approve a new one."
+            )
+        else:
+            why = (
+                f"Razorpay reason '{reason}' on the '{method}' rail: the mandate "
+                f"is fine and the debit can be tried again later."
+            )
+    elif known is not None:
+        fix = FixCategory(known)
+        confidence = 0.95
+        source = f", source: {payment.error_source}" if payment.error_source else ""
+        why = (
+            f"Razorpay reason '{reason}'{source} means: "
+            f"{FIX_LABELS[fix.value].lower()}."
+        )
+    elif not reason:
+        if status == "created" and not code:
+            fix, confidence = FixCategory.DROPPED, 0.95
+            why = "Checkout was opened (status=created) but never paid, with no error."
+        elif method in _MANDATE_RAILS | _SUBSCRIPTION_RAILS:
+            fix, confidence = FixCategory.MANDATE, 0.8
+            why = f"Recurring debit on the '{method}' rail failed."
+        elif code == "GATEWAY_ERROR":
+            fix, confidence = FixCategory.TEMPORARY, 0.8
+            why = "GATEWAY_ERROR is a bank or gateway side failure, not a decline."
+
+    if fix is None:
+        return None
+
+    return ClassificationResult(
+        payment_id=payment.id,
+        failure_class=class_for(payment, fix),
+        fix_category=fix,
+        confidence=confidence,
+        reasoning=why,
+        diagnosed_by="rules",
+    )
+
+
+# ───────────────────────────── Claude ──────────────────────────────
+
+SYSTEM = """You diagnose failed Indian online payments (Razorpay) that simple rules could not read.
+
+You only see payments where Razorpay's structured `error_reason` is missing
+or unfamiliar, so you must judge mainly from the rail, the error code and the
+free-text description. Return two things:
+
+failure_class: which kind of payment failed
+- upi_failure: any UPI failure
+- card_decline: a card payment the bank or card refused
+- bank_timeout: card or netbanking failed because a bank or gateway was down or slow
+- bank_decline: netbanking payment the bank refused (limits, account problem)
+- checkout_abandon: checkout opened, customer never paid
+- mandate_failure: NACH / eMandate / UPI AutoPay debit failed
+- subscription_lapse: a managed subscription renewal failed
+- merchant_config: the merchant's own setup blocked it (method not enabled, bad order data)
+- unknown: none of these
+
+fix_category: who must do what before the money can arrive
+- temporary_glitch: bank, gateway or app hiccup. The same method will likely work later.
+- customer_mistake: wrong OTP, PIN, CVV or UPI ID, cancelled, or timed out on the customer side. Same method, entered again.
+- needs_other_method: this card, account or UPI ID cannot pay (funds, limits, blocked, expired). Offer another method.
+- merchant_setup: the merchant must change their configuration. Contacting the customer will not help.
+- mandate_issue: problem with a recurring mandate.
+- customer_dropped: customer left checkout.
+- unclear: the description genuinely does not say.
+
+EXAMPLES
+
+method=upi, error_code=BAD_REQUEST_ERROR, description="Payment failed due to UPI timeout"
+-> upi_failure, customer_mistake, 0.7
+   "A UPI timeout usually means the customer did not approve in their app in time, so the same UPI ID can be tried again."
+
+method=card, error_code=BAD_REQUEST_ERROR, description="Insufficient funds on the card"
+-> card_decline, needs_other_method, 0.85
+   "The card has no balance, so retrying it will fail; the customer needs another card or method."
+
+method=netbanking, error_code=BAD_REQUEST_ERROR, description="Daily transfer limit reached"
+-> bank_decline, needs_other_method, 0.8
+   "The bank account hit its daily limit, so another method or tomorrow is needed."
+
+method=card, error_code=BAD_REQUEST_ERROR, description="Payment method not enabled for this account"
+-> merchant_config, merchant_setup, 0.85
+   "The merchant has not enabled this method; the merchant must fix their settings."
+
+method=wallet, error_code=BAD_REQUEST_ERROR, description="Transaction could not be completed"
+-> unknown, unclear, 0.4
+   "The description gives no cause."
+
+Calibrate confidence honestly: 0.8-0.9 when the description names a clear
+cause, 0.5-0.7 when you are inferring, below 0.5 when it says nothing. Keep
+`reasoning` to one plain sentence naming the words you relied on."""
+
+_USER = """Diagnose this failed payment.
+
+- method: {method}
+- error_code: {error_code}
+- error_reason: {error_reason}
+- error_source: {error_source}
+- error_description: {error_description}
+- status: {status}
+- retry_count: {retry_count}
+- amount: ₹{amount_inr:,.2f}"""
+
+
 async def classify_payment(payment: PaymentRecord) -> ClassificationResult:
-    """Diagnose one payment. Never raises — falls back to the rule engine."""
+    """Diagnose one payment. Never raises."""
+    by_rules = diagnose_by_rules(payment)
+    if by_rules is not None:
+        return by_rules
+
     user = _USER.format(
         method=payment.method,
         error_code=payment.error_code or "none",
+        error_reason=payment.error_reason or "none",
+        error_source=payment.error_source or "none",
         error_description=payment.error_description or "none",
         status=payment.status,
         retry_count=payment.retry_count,
@@ -127,23 +260,34 @@ async def classify_payment(payment: PaymentRecord) -> ClassificationResult:
             schema=ClaudeClassification,
             max_tokens=1024,
         )
-        return ClassificationResult(
-            payment_id=payment.id,
-            failure_class=verdict.failure_class,
-            confidence=verdict.confidence,
-            reasoning=verdict.reasoning,
-            fallback=False,
-        )
-
     except ModelUnavailable as exc:
         failure_class = rule_based_fallback(payment)
         return ClassificationResult(
             payment_id=payment.id,
             failure_class=failure_class,
+            fix_category=FixCategory.UNCLEAR,
             confidence=0.55,
             reasoning=(
-                f"Rule-based fallback — Claude was unavailable ({exc}). "
-                f"Classified as {failure_class.value} from the error code and rail."
+                f"Rules could not read this payment and Claude was unavailable "
+                f"({exc}). Classified as {failure_class.value} from the error "
+                f"code and rail; the fix is unclear."
             ),
+            diagnosed_by="fallback",
             fallback=True,
         )
+
+    # The model may not invent "already paid": only Razorpay's own reason or
+    # a live order lookup can say that, and both are handled before this.
+    fix = verdict.fix_category
+    if fix in (FixCategory.ALREADY_PAID, FixCategory.PENDING):
+        fix = FixCategory.UNCLEAR
+
+    return ClassificationResult(
+        payment_id=payment.id,
+        failure_class=verdict.failure_class,
+        fix_category=fix,
+        confidence=verdict.confidence,
+        reasoning=verdict.reasoning,
+        diagnosed_by="ai",
+        fallback=False,
+    )
