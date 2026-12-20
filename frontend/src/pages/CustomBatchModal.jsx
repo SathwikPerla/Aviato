@@ -32,6 +32,13 @@ const CSV_COLUMNS = [
   'status',
   'error_code',
   'error_description',
+  'error_reason',
+  'error_source',
+  'error_step',
+  'bank',
+  'customer_name',
+  'customer_email',
+  'customer_language',
   'retry_count',
   'last_retry_at',
   'created_at',
@@ -321,8 +328,24 @@ function buildPayment(raw, label) {
       created_at: createdAt,
       retry_count: retries.value,
       last_retry_at: str(raw.last_retry_at) || null,
+      // Razorpay's structured failure fields: when present, Aviato diagnoses
+      // from these with its rule table and never needs the model.
+      // Clipped to the API's limits so one long cell cannot reject the batch.
+      error_reason: clip(raw.error_reason, 64),
+      error_source: clip(raw.error_source, 32),
+      error_step: clip(raw.error_step, 64),
+      bank: clip(raw.bank, 32),
+      customer_name: clip(raw.customer_name, 80),
+      customer_email: clip(str(raw.customer_email) || str(raw.email), 254),
+      customer_language: clip(str(raw.customer_language).toLowerCase(), 8),
     },
   }
+}
+
+/** Optional text field: trimmed, cut to the API's max length, or null. */
+function clip(value, max) {
+  const v = str(value)
+  return v ? v.slice(0, max) : null
 }
 
 function parseCsv(text) {
@@ -1080,6 +1103,12 @@ export default function CustomBatchModal({ onClose, onRun }) {
                 <span style={{ color: T.text2 }}>{tab === 'csv' ? 'Header columns' : 'Object fields'}:</span>{' '}
                 method, amount <span style={{ color: T.dim }}>(paise, whole number)</span>, status,
                 error_code, error_description, retry_count, last_retry_at, created_at
+                <div style={{ marginTop: '0.2rem' }}>
+                  <span style={{ color: T.text2 }}>Optional:</span> error_reason, error_source,
+                  error_step <span style={{ color: T.dim }}>(Razorpay's fields — best diagnosis)</span>,
+                  bank, customer_name, customer_email, customer_language{' '}
+                  <span style={{ color: T.dim }}>(en / hi / te)</span>
+                </div>
                 <div style={{ color: T.dim, marginTop: '0.2rem' }}>
                   method + amount are required · timestamps are local ISO, e.g. {localIso(new Date())}
                 </div>

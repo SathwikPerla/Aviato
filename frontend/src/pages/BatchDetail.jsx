@@ -6,6 +6,8 @@ import {
   ACTION_META,
   classMeta,
   strategyMeta,
+  fixMeta,
+  deciderMeta,
   methodColor,
   inr,
   fmtDateTime,
@@ -36,6 +38,10 @@ const EYEBROW = 'text-[10.5px] font-semibold uppercase tracking-[0.16em]'
 
 /** Outcome of one payment → a reserved STATUS token plus a word. */
 function statusOf(r) {
+  if (r.cohort === 'holdout')
+    return r.confirmed
+      ? { color: STATUS.holdout.color, label: 'Paid on their own' }
+      : { color: STATUS.holdout.color, label: STATUS.holdout.label }
   if (r.confirmed) return { color: STATUS.confirmed.color, label: STATUS.confirmed.label }
   if (r.recovered) return { color: STATUS.initiated.color, label: STATUS.initiated.label }
   if (r.strategy === 'blocked' || r.block_reason)
@@ -538,15 +544,27 @@ function PaymentRow({ result, isExpanded, onToggle }) {
         </td>
         <td className="px-4 py-3 whitespace-nowrap">
           <Chip label={cls.label} color={cls.color} />
+          {result.fix_category && (
+            <div className="text-[11px] mt-1" style={{ color: T.dim }}>
+              {fixMeta(result.fix_category).label}
+              {result.diagnosed_by ? ` · by ${deciderMeta(result.diagnosed_by).label}` : ''}
+            </div>
+          )}
         </td>
         <td className="px-4 py-3 whitespace-nowrap">
           <Chip label={strat.label} color={strat.color} />
+          {result.decided_by && result.cohort !== 'holdout' && (
+            <div className="text-[11px] mt-1" style={{ color: T.dim }}>
+              by {deciderMeta(result.decided_by).label}
+            </div>
+          )}
         </td>
         <td
           className="av-tnum font-mono px-4 py-3 text-right text-[12px] whitespace-nowrap"
-          style={{ color: T.text }}
+          style={{ color: result.amount ? T.text : T.dim }}
+          title={result.amount ? 'Amount put into recovery' : 'Original amount (nothing sent)'}
         >
-          {inr(result.amount)}
+          {inr(result.amount || result.original_amount)}
         </td>
         <td className="px-4 py-3 text-right whitespace-nowrap">
           <span
@@ -804,6 +822,7 @@ export default function BatchDetail({ batchId, onBack }) {
   const failed = batch.failed ?? 0
   const skipped = batch.skipped ?? 0
   const eligible = batch.eligible ?? 0
+  const heldOut = batch.held_out ?? 0
   const amountInitiated = batch.total_amount_initiated ?? 0
   const amountConfirmed = batch.confirmed_amount ?? 0
   const stamp = batch.started_at || batch.finished_at || results[0]?.timestamp
@@ -893,12 +912,12 @@ export default function BatchDetail({ batchId, onBack }) {
           <Tile
             label="Total"
             value={total.toLocaleString('en-IN')}
-            sub={`${skipped} blocked by rules · ${eligible} eligible`}
+            sub={`${skipped} blocked by rules · ${heldOut ? `${heldOut} held out · ` : ''}${eligible} acted on`}
           />
           <Tile
             label="Actions Initiated"
             value={initiated.toLocaleString('en-IN')}
-            sub={`recovery actions sent to Razorpay · ${failed} failed`}
+            sub={`payment links created · ${failed} handed to the merchant or not sent`}
             accent={STATUS.initiated.color}
           />
           <Tile
@@ -952,8 +971,8 @@ export default function BatchDetail({ batchId, onBack }) {
                 <Ring
                   value={batch.recovery_rate}
                   color={T.amber}
-                  label="Recovery rate"
-                  sub={`${initiated} initiated · ${eligible} eligible after the compliance gate`}
+                  label="Link rate"
+                  sub={`${initiated} links sent · of ${eligible} payments acted on`}
                 />
               </div>
               <div className="px-5 py-4">

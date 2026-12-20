@@ -1,15 +1,13 @@
 /* ═══════════════════════════════════════════════════════════════════
-   Aviato — design tokens
-   Palette: "Amber Twilight"
-     primary   #E39A4B   amber      (OKLCH h 65.5°)
-     secondary #B8543F   terracotta (OKLCH h 33.4°)
-     accent    #3D2545   plum       (OKLCH h 317.3°)
-     neutral   #F8EBD9   cream      (OKLCH h 76.2°)
-
-   Every surface, border and ink step below is generated on one of those
-   four hues, so the whole product reads as a single sunset system.
-   Series colours were validated with an OKLab CVD/contrast checker —
-   see README § Colour system for the measured numbers.
+   Aviato — design tokens · "Amber Daylight" (light theme)
+   Brand hues kept from the original palette (amber, terracotta, plum),
+   re-stepped for a light surface:
+     · every text ink is >= 4.5:1 on white and on --bg
+     · white button text on --amber is 5.4:1
+     · the four series families were run through the dataviz palette
+       validator in light mode on #FFFFFF: lightness band, chroma floor,
+       CVD separation (worst ΔE 9.3 deutan), normal-vision floor (worst
+       ΔE 17.4) and >= 3:1 contrast all pass.
    ═══════════════════════════════════════════════════════════════════ */
 
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
@@ -22,66 +20,63 @@
 }
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
   /* ── Brand ─────────────────────────────────────────────── */
-  --at-amber: #E39A4B;
-  --at-terra: #B8543F;
-  --at-plum: #3D2545;
-  --at-cream: #F8EBD9;
+  --at-amber: #B8800C;
+  --at-terra: #B5352B;
+  --at-plum: #8A3FA8;
+  --at-cream: #FAF6F0;
 
-  /* ── Surfaces · plum ladder (h 317.3°) ─────────────────── */
-  --bg: #140A17;
-  --surface: #211425;
-  --surface-2: #2E1E33;
-  --surface-3: #3D2545; /* = brand accent, used as the raised plane */
-  --border: #3E2C44;
-  --border-soft: #2E1E33;
-  --border-lit: #533D5A;
+  /* ── Surfaces · warm paper ─────────────────────────────── */
+  --bg: #FAF6F0;
+  --surface: #FFFFFF;
+  --surface-2: #F6F0E7;
+  --surface-3: #F3EAF6; /* faint plum tint for raised / selected planes */
+  --border: #E7DDD0;
+  --border-soft: #F0E9DF;
+  --border-lit: #D6C7B5;
 
-  /* ── Ink · warm cream ladder (h ~76°) ──────────────────── */
-  --text: #F8EBD9; /* 16.5:1 on --bg */
-  --text-2: #C1B6A5; /*  9.7:1 */
-  --muted: #978C7E; /*  5.9:1 */
-  --dim: #6D6357; /*  3.3:1 */
+  /* ── Ink · plum-black ladder ───────────────────────────── */
+  --text: #2A1B2E; /* 16.2:1 on white */
+  --text-2: #4F4153; /*  9.5:1 */
+  --muted: #675B6B; /*  6.4:1 */
+  --dim: #726676; /*  5.4:1 on white, >= 4.7:1 on every surface */
 
   /* ── Action · amber ────────────────────────────────────── */
-  --amber: #E39A4B; /* 8.3:1 on --bg */
-  --amber-lit: #F2B96F; /* 11.0:1  — hover */
-  --amber-deep: #C78234;
-  --amber-wash: rgba(227, 154, 75, 0.10);
-  --amber-wash-2: rgba(227, 154, 75, 0.16);
-  --amber-ring: rgba(227, 154, 75, 0.26);
-  --amber-glow: rgba(227, 154, 75, 0.07);
-  --on-amber: #140A17; /* 8.3:1 on --amber — button foreground */
+  --amber: #9A5B0A; /* 5.4:1 on white, safe as text */
+  --amber-lit: #B8800C; /* fills, arcs, highlights */
+  --amber-deep: #7A4708; /* hover: darker, never lighter, on light */
+  --amber-wash: rgba(184, 128, 12, 0.09);
+  --amber-wash-2: rgba(184, 128, 12, 0.15);
+  --amber-ring: rgba(184, 128, 12, 0.30);
+  --amber-glow: rgba(184, 128, 12, 0.06);
+  --on-amber: #FFFFFF; /* 5.4:1 on --amber */
 
   /* ── Action · terracotta ───────────────────────────────── */
-  --terra: #B8543F;
-  --terra-lit: #D2705A;
-  --terra-wash: rgba(184, 84, 63, 0.12);
-  --terra-ring: rgba(184, 84, 63, 0.28);
+  --terra: #A3301F; /* 7.0:1 */
+  --terra-lit: #B5352B;
+  --terra-wash: rgba(181, 53, 43, 0.08);
+  --terra-ring: rgba(181, 53, 43, 0.26);
 
   /* ── Status · reserved, always paired with icon + label ── */
-  --st-initiated: #E39A4B; /* action sent to Razorpay      */
-  --st-confirmed: #FBC876; /* webhook says money captured  */
-  --st-failed: #CC563E; /* execution failed             */
-  --st-blocked: #736278; /* stopped by a compliance rule */
-  --st-queued: #A57CB8; /* waiting on a cooldown window */
+  --st-initiated: #9A5B0A; /* action sent: link + message     */
+  --st-confirmed: #2E7D3E; /* money actually captured         */
+  --st-failed: #A3301F; /* execution failed                 */
+  --st-blocked: #7A7280; /* stopped by a compliance rule     */
+  --st-queued: #7A3596; /* deferred: cooldown / quiet hours */
+  --st-holdout: #4E6475; /* control group: never contacted  */
 
-  /* ── Failure-class families ────────────────────────────── */
-  /* Validated all-pairs on the dark surfaces:
-     CVD ΔE 13.9 (deutan) · normal-vision ΔE 16.0 · all ≥ 3:1 contrast.
-     Colour groups the *recovery posture*; the text label always names
-     the exact class, so colour never carries identity alone.          */
-  --fam-transient: #C78234; /* retry the same rail works   */
-  --fam-hard: #B0412A; /* needs a different rail      */
-  --fam-inert: #835294; /* no automated action left    */
-  --fam-sand: #E6CFA4; /* customer-side drop-off      */
+  /* ── Failure-class families (validated, see header) ─────── */
+  --fam-transient: #B8800C; /* temporary: same method works   */
+  --fam-hard: #B5352B; /* this method can't pay          */
+  --fam-inert: #8A3FA8; /* hand-off / no automated action */
+  --fam-sand: #0F8BA0; /* customer-side drop-off (teal)  */
 
-  /* ── Elevation ─────────────────────────────────────────── */
-  --shadow-sm: 0 1px 2px rgba(10, 5, 12, 0.4);
-  --shadow-md: 0 8px 24px rgba(10, 5, 12, 0.5);
-  --shadow-lg: 0 24px 64px rgba(10, 5, 12, 0.62);
+  /* ── Elevation · soft, warm ────────────────────────────── */
+  --shadow-sm: 0 1px 2px rgba(42, 27, 46, 0.06);
+  --shadow-md: 0 6px 20px rgba(42, 27, 46, 0.08);
+  --shadow-lg: 0 20px 48px rgba(42, 27, 46, 0.14);
   --radius: 12px;
   --radius-sm: 8px;
   --radius-lg: 16px;
@@ -107,8 +102,8 @@ body {
   font-feature-settings: 'cv11', 'ss01';
 }
 
-/* The sunset wash — a single fixed gradient behind everything, the way
-   the palette poster reads: amber high, terracotta mid, plum low. */
+/* A faint daylight wash behind everything: warm amber high, cool teal and
+   plum low. Kept very light so cards stay the brightest thing on screen. */
 body::before {
   content: '';
   position: fixed;
@@ -116,9 +111,9 @@ body::before {
   pointer-events: none;
   z-index: 0;
   background:
-    radial-gradient(1100px 620px at 76% -12%, rgba(227, 154, 75, 0.10), transparent 62%),
-    radial-gradient(900px 520px at 12% 4%, rgba(184, 84, 63, 0.09), transparent 60%),
-    radial-gradient(1200px 760px at 50% 108%, rgba(61, 37, 69, 0.55), transparent 68%);
+    radial-gradient(1100px 600px at 80% -14%, rgba(184, 128, 12, 0.08), transparent 62%),
+    radial-gradient(900px 520px at 8% 0%, rgba(15, 139, 160, 0.05), transparent 60%),
+    radial-gradient(1200px 700px at 50% 110%, rgba(138, 63, 168, 0.05), transparent 68%);
 }
 
 #root {
@@ -174,7 +169,7 @@ button {
 }
 
 ::selection {
-  background: var(--amber-ring);
+  background: var(--amber-wash-2);
   color: var(--text);
 }
 

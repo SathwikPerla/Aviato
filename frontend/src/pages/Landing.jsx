@@ -24,12 +24,12 @@ const LOOP = [
   {
     n: '02',
     title: 'Diagnose',
-    body: 'Claude reads the gateway error code, the rail, the amount and the retry history, then returns a structured verdict: failure class, confidence and written reasoning. No free-text guessing — the output is a typed object.',
+    body: 'Plain rules read Razorpay’s own failure reason (98 of them mapped) and decide what has to happen before the money can arrive. Only the payments the rules cannot read go to Claude, which returns a typed verdict, never free text.',
   },
   {
     n: '03',
     title: 'Intervene',
-    body: 'One strategy per class, executed for real against the Razorpay test APIs: retry the same rail, switch rails, issue a payment or recovery link, re-sequence a mandate, or escalate to a human.',
+    body: 'A fixed policy picks the action: a Razorpay payment link emailed to the customer in English, Hindi or Telugu, or a hand-off to the merchant. Before anything is sent, Aviato checks (in live mode) that the order is not already paid, respects quiet hours and NPCI’s AutoPay limits, and never emails one customer twice in a day.',
   },
   {
     n: '04',
@@ -39,9 +39,9 @@ const LOOP = [
 ]
 
 const SCOPE = [
-  { value: '6', label: 'Failure classes classified' },
-  { value: '7', label: 'Recovery strategies executed' },
-  { value: '4', label: 'Stopping rules enforced' },
+  { value: '98', label: 'Razorpay failure reasons mapped' },
+  { value: '20%', label: 'Held out as a control group' },
+  { value: '3', label: 'Languages for customer emails' },
   { value: '100%', label: 'Actions logged pre-execution' },
 ]
 
@@ -49,37 +49,37 @@ const COVERAGE = [
   {
     key: 'bank_timeout',
     rails: 'netbanking · card',
-    action: 'Retry the same rail once the cooldown window has cleared.',
+    action: 'Email a link to pay again the same way; after two misses, offer another method.',
     strategies: ['retry_same_method'],
   },
   {
     key: 'upi_failure',
     rails: 'upi',
-    action: 'Retry UPI once, then offer an alternate rail on the second miss.',
+    action: 'Wrong PIN or a timeout gets a retry link; a refusing UPI app gets another method.',
     strategies: ['retry_same_method', 'retry_alternate_method'],
   },
   {
     key: 'card_decline',
     rails: 'card',
-    action: 'Send a payment link so the customer can pick a different method.',
+    action: 'Email a payment link so the customer can pick a different method.',
     strategies: ['send_payment_link'],
   },
   {
     key: 'checkout_abandon',
     rails: 'upi · card · netbanking',
-    action: 'Time-bound recovery link that drops the customer back into checkout.',
+    action: 'Email a 24-hour link that drops the customer back into checkout.',
     strategies: ['send_recovery_link'],
   },
   {
     key: 'subscription_lapse',
     rails: 'subscription · recurring',
-    action: 'Re-authorise the stored credential, then notify the merchant.',
+    action: 'Short of funds: ask again later. Broken mandate: the merchant asks for a new one.',
     strategies: ['retry_mandate', 'escalate_to_merchant'],
   },
   {
     key: 'mandate_failure',
     rails: 'emandate · nach',
-    action: 'NPCI-sequenced mandate retry, then escalate to the merchant desk.',
+    action: 'Retry within NPCI’s 1 + 3 limit and outside peak hours, then hand to the merchant.',
     strategies: ['retry_mandate', 'escalate_to_merchant'],
   },
 ]

@@ -28,6 +28,7 @@ import {
 import { BASE } from '../api'
 import Mark from '../Mark'
 import CustomBatchModal from './CustomBatchModal'
+import { LiftPanel, DiagnosisPanel, MerchantNotePanel, OutboxPanel } from './Insights'
 
 const SIZES = [10, 20, 30, 40, 50, 60]
 
@@ -1280,6 +1281,7 @@ const blankProgress = (total, mode) => ({
   confirmed: 0,
   failed: 0,
   blocked: 0,
+  heldOut: 0,
   eligible: null,
   amountInitiated: null,
   recoveryRate: null,
@@ -1390,6 +1392,13 @@ function useProgress() {
             failed: prev.failed + (ev.initiated ? 0 : 1),
             payments,
           }
+        case 'held_out':
+          upsert(ev.payment_id, {
+            index: ev.index,
+            status: 'holdout',
+            details: 'Control group: not contacted, so we can see who pays on their own',
+          })
+          return { ...prev, index, completed, heldOut: prev.heldOut + 1, payments }
         case 'error':
           upsert(ev.payment_id, { index: ev.index, status: 'error', details: ev.error })
           return { ...prev, index, completed, failed: prev.failed + 1, payments }
@@ -1405,6 +1414,7 @@ function useProgress() {
             confirmed: ev.confirmed ?? prev.confirmed,
             failed: ev.failed ?? prev.failed,
             blocked: ev.skipped ?? prev.blocked,
+            heldOut: ev.held_out ?? prev.heldOut,
             eligible: ev.eligible ?? prev.eligible,
             amountInitiated: ev.total_amount_initiated ?? prev.amountInitiated,
             recoveryRate: ev.recovery_rate ?? prev.recoveryRate,
@@ -1549,6 +1559,7 @@ const LINE_STATE = {
   initiated: { label: STATUS.initiated.label, color: STATUS.initiated.color, glyph: '✓' },
   failed: { label: STATUS.failed.label, color: STATUS.failed.color, glyph: '✕' },
   error: { label: 'Error', color: STATUS.failed.color, glyph: '✕' },
+  holdout: { label: 'Held out (control)', color: STATUS.holdout.color, glyph: '◌' },
 }
 
 function PaymentLine({ p, total }) {
@@ -1816,6 +1827,14 @@ function ProgressOverlay({ progress, onDismiss }) {
                 {progress.blocked} blocked
               </span>
             </span>
+            {progress.heldOut > 0 && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                <Dot color={STATUS.holdout.color} />
+                <span className="av-tnum" style={{ color: T.muted }}>
+                  {progress.heldOut} held out
+                </span>
+              </span>
+            )}
             {progress.failed > 0 && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
                 <Dot color={STATUS.failed.color} />
@@ -1977,6 +1996,10 @@ export default function Dashboard({ onViewBatch, onHome }) {
   const [strategyRows, setStrategyRows] = useState([])
   const [escalated, setEscalated] = useState([])
   const [queue, setQueue] = useState([])
+  const [lift, setLift] = useState(null)
+  const [diagnosis, setDiagnosis] = useState(null)
+  const [outbox, setOutbox] = useState([])
+  const [report, setReport] = useState(null)
 
   const [size, setSize] = useState(null)
   const [sizeError, setSizeError] = useState(false)
@@ -1996,15 +2019,29 @@ export default function Dashboard({ onViewBatch, onHome }) {
       get('/analytics/by-strategy'),
       get('/escalated'),
       get('/scheduler/queue'),
+      get('/analytics/lift'),
+      get('/analytics/diagnosis'),
+      get('/outbox?limit=12'),
+      get('/insights/report?days=7'),
     ])
-    const [h, o, c, s, e, q] = results
+    const [h, o, c, s, e, q, l, d, m, r] = results
     if (h.status === 'fulfilled') setHistory(asList(h.value))
     if (o.status === 'fulfilled') setOverview(o.value)
     if (c.status === 'fulfilled') setClassRows(asList(c.value))
     if (s.status === 'fulfilled') setStrategyRows(asList(s.value))
     if (e.status === 'fulfilled') setEscalated(asList(e.value))
     if (q.status === 'fulfilled') setQueue(asList(q.value))
-    const bad = results.find((r) => r.status === 'rejected')
+    if (l.status === 'fulfilled') setLift(l.value)
+    if (d.status === 'fulfilled') setDiagnosis(d.value)
+    if (m.status === 'fulfilled') setOutbox(asList(m.value))
+    // Keep a note Claude already wrote while the data under it is unchanged.
+    if (r.status === 'fulfilled')
+      setReport((prev) =>
+        prev?.note?.written_by === 'ai' && prev.facts?.payments === r.value?.facts?.payments
+          ? prev
+          : r.value
+      )
+    const bad = results.find((res) => res.status === 'rejected')
     setError(bad ? errText(bad.reason) : null)
   }, [])
 
@@ -2086,6 +2123,11 @@ export default function Dashboard({ onViewBatch, onHome }) {
     },
     [refresh]
   )
+
+  const handleWriteNote = useCallback(async () => {
+    const fresh = await post('/insights/note?days=7')
+    setReport(fresh)
+  }, [])
 
   const ov = overview || {}
   const batchCount = ov.batches ?? history.length
@@ -2481,6 +2523,26 @@ export default function Dashboard({ onViewBatch, onHome }) {
               </span>
             )}
           </div>
+        </section>
+
+        {/* ── Is it working? ─────────────────────────────────────────── */}
+        <section
+          aria-label="Results and insights"
+          style={{
+            display: 'grid',
+            gap: '0.75rem',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 30rem), 1fr))',
+            alignItems: 'stretch',
+          }}
+        >
+          <LiftPanel lift={lift} />
+          <DiagnosisPanel diagnosis={diagnosis} />
+          <MerchantNotePanel
+            report={report}
+            aiAvailable={Boolean(config?.claude_configured)}
+            onWrite={handleWriteNote}
+          />
+          <OutboxPanel messages={outbox} emailConfigured={Boolean(config?.email?.configured)} />
         </section>
 
         {/* ── Work queues ───────────────────────────────────────────── */}

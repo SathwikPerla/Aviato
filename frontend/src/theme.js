@@ -1,5 +1,5 @@
 /**
- * Aviato design tokens — "Amber Twilight".
+ * Aviato design tokens: "Amber Daylight" (light theme).
  *
  * Single source of truth for anything a component needs in JS (inline
  * styles, SVG strokes, chart fills). Every value here mirrors a CSS custom
@@ -9,10 +9,10 @@
 
 /** Raw brand palette. */
 export const BRAND = {
-  amber: '#E39A4B', // primary
-  terra: '#B8543F', // secondary
-  plum: '#3D2545', // accent
-  cream: '#F8EBD9', // neutral
+  amber: '#B8800C', // primary
+  terra: '#B5352B', // secondary
+  plum: '#8A3FA8', // accent
+  cream: '#FAF6F0', // neutral
 }
 
 /** Surfaces, ink and action colours. Prefer the `var(--…)` form in CSS. */
@@ -45,41 +45,40 @@ export const T = {
   terraRing: 'var(--terra-ring)',
 }
 
-/** Literal hex — for canvas/SVG contexts that can't resolve CSS vars. */
+/** Literal hex: for canvas/SVG contexts that can't resolve CSS vars. */
 export const HEX = {
-  bg: '#140A17',
-  surface: '#211425',
-  surface2: '#2E1E33',
-  surface3: '#3D2545',
-  border: '#3E2C44',
-  borderLit: '#533D5A',
-  text: '#F8EBD9',
-  muted: '#978C7E',
-  dim: '#6D6357',
-  amber: '#E39A4B',
-  amberLit: '#F2B96F',
-  amberDeep: '#C78234',
-  terra: '#B8543F',
+  bg: '#FAF6F0',
+  surface: '#FFFFFF',
+  surface2: '#F6F0E7',
+  surface3: '#F3EAF6',
+  border: '#E7DDD0',
+  borderLit: '#D6C7B5',
+  text: '#2A1B2E',
+  muted: '#675B6B',
+  dim: '#726676',
+  amber: '#9A5B0A',
+  amberLit: '#B8800C',
+  amberDeep: '#7A4708',
+  terra: '#A3301F',
 }
 
 /**
- * Outcome status. Reserved — never reuse these for a data series. Each is
+ * Outcome status. Reserved: never reuse these for a data series. Each is
  * always rendered with a dot/icon *and* a text label, so the state is never
  * communicated by colour alone.
  */
 export const STATUS = {
-  initiated: { color: 'var(--st-initiated)', label: 'Initiated' },
-  confirmed: { color: 'var(--st-confirmed)', label: 'Confirmed' },
+  initiated: { color: 'var(--st-initiated)', label: 'Link sent' },
+  confirmed: { color: 'var(--st-confirmed)', label: 'Paid' },
   failed: { color: 'var(--st-failed)', label: 'Failed' },
   blocked: { color: 'var(--st-blocked)', label: 'Blocked' },
-  queued: { color: 'var(--st-queued)', label: 'Queued' },
+  queued: { color: 'var(--st-queued)', label: 'Deferred' },
+  holdout: { color: 'var(--st-holdout)', label: 'Held out' },
 }
 
 /**
- * Failure classes, grouped by *recovery posture* rather than by arbitrary
- * hue. The three saturated families were validated all-pairs on the dark
- * surfaces (CVD ΔE 13.9 deutan, normal-vision ΔE 16.0, every one ≥ 3:1);
- * `sand` is a light neutral tint separated from all three by lightness.
+ * Failure classes, grouped by *recovery posture*. The four family colours
+ * were validated as a set in light mode on white (see index.css header).
  *
  * `label` is rendered next to the swatch in every single usage, so colour
  * is reinforcement, never the identity channel.
@@ -89,85 +88,130 @@ export const CLASS_META = {
     label: 'Bank Timeout',
     color: 'var(--fam-transient)',
     family: 'transient',
-    posture: 'Transient — the same rail should work on a retry',
+    posture: 'Temporary: the same method should work on a retry',
   },
   upi_failure: {
     label: 'UPI Failure',
     color: 'var(--fam-transient)',
     family: 'transient',
-    posture: 'Transient — retry UPI, then offer another rail',
+    posture: 'Depends on the Razorpay reason: retry UPI, or offer another way',
   },
   card_decline: {
     label: 'Card Decline',
     color: 'var(--fam-hard)',
     family: 'hard',
-    posture: 'Hard decline — the customer must pick another method',
+    posture: 'The card could not pay: retry if it was a typing mistake, else another method',
+  },
+  bank_decline: {
+    label: 'Bank Decline',
+    color: 'var(--fam-hard)',
+    family: 'hard',
+    posture: 'The bank refused (not a timeout): offer another method',
   },
   mandate_failure: {
     label: 'Mandate Failure',
     color: 'var(--fam-hard)',
     family: 'hard',
-    posture: 'Hard decline — NPCI-sequenced mandate retry, then escalate',
+    posture: 'Retried within NPCI limits, or handed off if the mandate is broken',
   },
   subscription_lapse: {
     label: 'Subscription Lapse',
     color: 'var(--fam-hard)',
     family: 'hard',
-    posture: 'Hard decline — the stored credential needs re-authorising',
+    posture: 'The stored card or mandate needs the customer again',
   },
   checkout_abandon: {
     label: 'Checkout Abandon',
     color: 'var(--fam-sand)',
     family: 'behavioural',
-    posture: 'Customer-side — re-engage with a time-bound link',
+    posture: 'The customer left: re-engage with a time-bound link',
+  },
+  merchant_config: {
+    label: 'Merchant Setup',
+    color: 'var(--fam-inert)',
+    family: 'inert',
+    posture: 'The merchant must fix a setting; messaging the customer will not help',
   },
   unknown: {
     label: 'Unknown',
     color: 'var(--fam-inert)',
     family: 'inert',
-    posture: 'Unclassified — escalate if it is worth a human, else write off',
+    posture: 'Unclassified: escalate if it is worth a human, else write off',
   },
   blocked_by_rule: {
     label: 'Blocked by Rule',
     color: 'var(--st-blocked)',
     family: 'inert',
-    posture: 'Never reached the model — a stopping rule fired first',
+    posture: 'Stopped by a compliance or timing rule before any action',
   },
 }
 
-/** Recovery strategies. Amber = automated retry, terracotta = new rail, plum = human. */
+/** Recovery strategies. Every customer-facing one is a payment link + email. */
 export const STRATEGY_META = {
-  retry_same_method: { label: 'Retry Same', color: 'var(--fam-transient)' },
-  retry_alternate_method: { label: 'Retry Alternate', color: 'var(--amber-lit)' },
+  retry_same_method: { label: 'Retry link · same method', color: 'var(--fam-transient)' },
+  retry_alternate_method: { label: 'Retry link · other method', color: 'var(--fam-hard)' },
   send_payment_link: { label: 'Payment Link', color: 'var(--fam-hard)' },
-  send_recovery_link: { label: 'Recovery Link', color: 'var(--fam-sand)' },
-  retry_mandate: { label: 'Retry Mandate', color: 'var(--st-queued)' },
-  escalate_to_merchant: { label: 'Escalated', color: 'var(--fam-inert)' },
+  send_recovery_link: { label: 'Checkout Link', color: 'var(--fam-sand)' },
+  retry_mandate: { label: 'Mandate Retry', color: 'var(--st-queued)' },
+  escalate_to_merchant: { label: 'To Merchant', color: 'var(--fam-inert)' },
   write_off: { label: 'Written Off', color: 'var(--st-blocked)' },
   blocked: { label: 'Blocked', color: 'var(--st-blocked)' },
+  holdout: { label: 'Held out (control)', color: 'var(--st-holdout)' },
 }
 
-/** Payment rails. Lightness-stepped along the sunset arc. */
+/** What has to happen before the money can arrive (backend reason_table). */
+export const FIX_META = {
+  temporary_glitch: { label: 'Temporary glitch', color: 'var(--fam-transient)' },
+  customer_mistake: { label: 'Customer typo', color: 'var(--fam-transient)' },
+  needs_other_method: { label: 'Needs other method', color: 'var(--fam-hard)' },
+  merchant_setup: { label: 'Merchant setup', color: 'var(--fam-inert)' },
+  mandate_issue: { label: 'Mandate issue', color: 'var(--st-queued)' },
+  already_paid: { label: 'Already paid', color: 'var(--st-confirmed)' },
+  customer_dropped: { label: 'Left or timed out', color: 'var(--fam-sand)' },
+  still_pending: { label: 'Still pending', color: 'var(--st-holdout)' },
+  unclear: { label: 'Unclear', color: 'var(--st-blocked)' },
+}
+
+/** Who made a decision. Rules are free and reproducible; AI only for unclear. */
+export const DECIDER_META = {
+  rules: { label: 'Rules', hint: 'Razorpay reason table' },
+  policy: { label: 'Policy', hint: 'Fixed recovery policy' },
+  ai: { label: 'Claude', hint: 'Rules could not read it' },
+  fallback: { label: 'Fallback', hint: 'Claude was needed but unavailable' },
+}
+
+/** Payment rails. */
 export const METHOD_COLOR = {
-  upi: 'var(--amber)',
+  upi: 'var(--fam-transient)',
   card: 'var(--fam-hard)',
-  netbanking: 'var(--fam-transient)',
-  emandate: 'var(--st-queued)',
+  netbanking: 'var(--fam-sand)',
+  emandate: 'var(--fam-inert)',
   nach: 'var(--fam-inert)',
-  subscription: 'var(--terra-lit)',
-  recurring: 'var(--fam-sand)',
+  subscription: 'var(--st-queued)',
+  recurring: 'var(--st-queued)',
+  wallet: 'var(--st-holdout)',
 }
 
 /** Audit-trail step glyphs. */
 export const ACTION_META = {
   gate_check: { label: 'Compliance Gate', glyph: '⬡' },
-  classify_done: { label: 'Classified', glyph: '◈' },
-  strategy_selected: { label: 'Strategy Selected', glyph: '◉' },
+  classify_done: { label: 'Diagnosed', glyph: '◈' },
+  held_out: { label: 'Held Out (control group)', glyph: '◌' },
+  strategy_selected: { label: 'Action Chosen', glyph: '◉' },
+  outreach_check: { label: 'Timing / Contact Rule', glyph: '◷' },
   execute_start: { label: 'Execution Started', glyph: '▶' },
   execute_done: { label: 'Execution Done', glyph: '✓' },
+  message: { label: 'Customer Email', glyph: '✉' },
+  link_cancelled: { label: 'Link Cancelled (paid elsewhere)', glyph: '⊘' },
+  retry_scheduled: { label: 'Deferred', glyph: '↻' },
+  recovery_confirmed: { label: 'Paid (confirmed)', glyph: '₹' },
+  recovery_lapsed: { label: 'Not paid', glyph: '·' },
+  holdout_lapsed: { label: 'Did not pay on own', glyph: '·' },
   error: { label: 'Error', glyph: '✕' },
 }
 
+export const fixMeta = (k) => FIX_META[k] || { label: k || 'Unclear', color: 'var(--muted)' }
+export const deciderMeta = (k) => DECIDER_META[k] || { label: k || '—', hint: '' }
 export const classMeta = (k) =>
   CLASS_META[k] || { label: k || 'Unknown', color: 'var(--muted)', family: 'inert', posture: '' }
 export const strategyMeta = (k) =>

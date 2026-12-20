@@ -76,6 +76,17 @@ export const api = {
   getOverview: () => req('/analytics/overview'),
   getClassAnalytics: () => req('/analytics/by-class'),
   getStrategyAnalytics: () => req('/analytics/by-strategy'),
+  // Did contacting customers help? Treated vs held-out control group.
+  getLift: () => req('/analytics/lift'),
+  // How payments were diagnosed (rules / AI / fallback) and the fix mix.
+  getDiagnosis: () => req('/analytics/diagnosis'),
+  // Every customer email Aviato sent or drafted (dry run).
+  getOutbox: (limit = 20, batchId) =>
+    req(`/outbox?limit=${limit}${batchId ? `&batch_id=${encodeURIComponent(batchId)}` : ''}`),
+  // The merchant's weekly failure note: GET is free, POST asks Claude.
+  getInsights: (days = 7) => req(`/insights/report?days=${days}`),
+  writeInsightsNote: (days = 7) =>
+    req(`/insights/note?days=${days}`, { method: 'POST', timeout: 60000 }),
 
   // Escalation queue
   getEscalated: () => req('/escalated'),
